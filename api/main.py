@@ -1,11 +1,18 @@
+import os
 from math import ceil
+
+from database import initialize_database
+from sqlite_store import SqliteBookRepository, SqliteLoanRepository
 
 from fastapi import FastAPI, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from library.library_service import (
-    BookNotFoundError, LibraryService, LoanAlreadyReturnedError,
-    LoanNotFoundError, NoCopyAvailableError,
+    BookNotFoundError,
+    LibraryService,
+    LoanAlreadyReturnedError,
+    LoanNotFoundError,
+    NoCopyAvailableError,
 )
 from library.models import Loan
 from library.seed import seed_catalog
@@ -18,7 +25,11 @@ class CheckoutRequest(BaseModel):
 
 
 def book_to_dict(book):
-    return {"isbn": book.isbn, "title": book.title, "author": book.author}
+    return {
+        "isbn": book.isbn,
+        "title": book.title,
+        "author": book.author,
+    }
 
 
 def loan_to_dict(loan: Loan):
@@ -33,19 +44,33 @@ def loan_to_dict(loan: Loan):
     }
 
 
-def create_app(seed: bool = True) -> FastAPI:
+def create_app(seed: bool = True, storage: str | None = None) -> FastAPI:
+
+    storage = storage or os.getenv("SHELFSPACE_STORAGE", "memory")
+
     app = FastAPI(
         title="ShelfSpace Library API",
-        description="A simple in-memory library lending service with ranked search.",
-        version="2.0.0",
+        description="A library lending service with ranked search.",
+        version="3.0.0",
     )
-    books = BookRepository()
-    loans = LoanRepository()
+
+    if storage == "sqlite":
+        initialize_database()
+        books = SqliteBookRepository()
+        loans = SqliteLoanRepository()
+
+    elif storage == "memory":
+        books = BookRepository()
+        loans = LoanRepository()
+
+    else:
+        raise ValueError(f"Unsupported storage type: {storage}")
+
     service = LibraryService(books, loans)
+
     if seed:
         seed_catalog(books)
 
-    # Expose dependencies for tests and local inspection, without global shared state.
     app.state.book_repository = books
     app.state.loan_repository = loans
     app.state.library_service = service
@@ -53,7 +78,9 @@ def create_app(seed: bool = True) -> FastAPI:
     @app.post("/checkout", status_code=201)
     def checkout_book(request: CheckoutRequest):
         try:
-            return loan_to_dict(service.checkout(request.isbn, request.borrower_name))
+            return loan_to_dict(
+                service.checkout(request.isbn, request.borrower_name)
+            )
         except NoCopyAvailableError as error:
             raise HTTPException(status_code=409, detail=str(error)) from error
         except BookNotFoundError as error:
@@ -77,6 +104,7 @@ def create_app(seed: bool = True) -> FastAPI:
         total = len(all_books)
         start = (page - 1) * page_size
         page_items = all_books[start:start + page_size]
+
         return {
             "page": page,
             "page_size": page_size,
@@ -86,15 +114,30 @@ def create_app(seed: bool = True) -> FastAPI:
         }
 
     @app.get("/books/search")
-    def search_books(q: str = Query(min_length=1, description="Title or author search term")):
+    def search_books(
+        q: str = Query(
+            min_length=1,
+            description="Title or author search term"
+        )
+    ):
         results = service.search_books(q)
-        return {"query": q, "count": len(results), "items": [book_to_dict(book) for book in results]}
+
+        return {
+            "query": q,
+            "count": len(results),
+            "items": [book_to_dict(book) for book in results],
+        }
 
     @app.get("/loans/{loan_id}")
     def get_loan(loan_id: str):
         loan = loans.get(loan_id)
+
         if loan is None:
-            raise HTTPException(status_code=404, detail=f"No loan found for ID {loan_id!r}")
+            raise HTTPException(
+                status_code=404,
+                detail=f"No loan found for ID {loan_id!r}"
+            )
+
         return loan_to_dict(loan)
 
     return app
