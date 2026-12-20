@@ -1,27 +1,74 @@
-# ShelfSpace – Library Lending Service (Week 2)
+# ShelfSpace – Library Lending Service
 
-A small in-memory library lending service built with Python. Week 2 exposes the existing service through a FastAPI REST API and adds relevance-ranked book search and pagination.
+A Python-based library lending service built with **FastAPI, SQLite, and an in-memory LRU cache**.
+
+The project provides a REST API for managing books, physical copies, and loans. It supports persistent storage, relevance-ranked book search, caching, and concurrency-safe checkout operations.
 
 ## Features
 
-- Checkout and return books through HTTP endpoints.
-- Domain exceptions are translated into HTTP status codes at the API layer.
-- Search ranks exact title matches (+10), partial title matches (+5), and author matches (+3), using case-insensitive substring matching.
-- Search results are sorted by score (highest first) and limited to 10.
-- `GET /books` supports pagination.
-- Separate service unit tests and API-level tests.
-- Demo catalog seeded with 25 books and two physical copies of each.
+### Core Library Operations
+- Checkout available book copies.
+- Return borrowed books.
+- Track loan details and due dates.
+- Identify overdue loans.
+- Seed the catalog with 25 books and two physical copies of each.
+
+### REST API
+- Built using FastAPI.
+- HTTP error handling for invalid requests and unavailable copies.
+- Search books by title and author.
+- Relevance-ranked search results.
+- Pagination for book listings.
+- Interactive API documentation through Swagger UI.
+
+### SQLite Persistence
+- Stores books, copies, and loans in SQLite.
+- Automatically creates database tables during initialization.
+- Preserves book availability and loan records across application restarts.
+- Supports switching between in-memory and SQLite storage using an environment variable.
+
+### LRU Search Cache
+- Uses Python's `OrderedDict` to implement an LRU cache.
+- Maximum cache capacity: 100 search queries.
+- Repeated identical searches use cached results.
+- Least recently used entries are removed when the cache reaches capacity.
+- Cache is invalidated after successful checkout and return operations.
+- Tracks cache hits and misses internally.
+
+### Concurrency Safety
+- Uses SQLite `BEGIN IMMEDIATE` transactions to serialize checkout operations.
+- Uses database locking and a busy timeout.
+- A partial unique index prevents multiple active loans for the same physical copy.
+- Ensures that concurrent checkout requests cannot borrow the same copy simultaneously.
+
+## Technology Stack
+
+- Python
+- FastAPI
+- SQLite
+- Pytest
+- OrderedDict
+- Uvicorn
 
 ## Setup
 
 Python 3.10+ is recommended.
 
+Create and activate a virtual environment:
+
 ```bash
 python -m venv .venv
-# Windows PowerShell:
+```
+
+Windows PowerShell:
+
+```powershell
 .venv\Scripts\Activate.ps1
-# macOS/Linux:
-source .venv/bin/activate
+```
+
+Install dependencies:
+
+```bash
 python -m pip install -r requirements.txt
 ```
 
@@ -30,26 +77,58 @@ python -m pip install -r requirements.txt
 From the repository root:
 
 ```bash
-uvicorn api.main:app --reload
+python -m uvicorn api.main:app --reload
 ```
 
-Open the interactive API documentation at `http://127.0.0.1:8000/docs`.
+Open Swagger documentation:
 
-> Storage is intentionally in memory. Restarting the application resets the catalog, copy availability, and loans.
+```text
+http://127.0.0.1:8000/docs
+```
 
-## API endpoints
+## Configure Storage
+
+The application supports two storage options.
+
+### 1. In-memory storage (default)
+
+```powershell
+$env:SHELFSPACE_STORAGE="memory"
+python -m uvicorn api.main:app --reload
+```
+
+Data is stored in memory and resets when the application restarts.
+
+### 2. SQLite storage
+
+```powershell
+$env:SHELFSPACE_STORAGE="sqlite"
+python -m uvicorn api.main:app --reload
+```
+
+SQLite stores the library data persistently in `shelfspace.db`.
+
+To use a custom database file:
+
+```powershell
+$env:SHELFSPACE_DB_PATH="my_library.db"
+$env:SHELFSPACE_STORAGE="sqlite"
+python -m uvicorn api.main:app --reload
+```
+
+## API Endpoints
 
 | Method | Endpoint | Description |
 |---|---|---|
-| `POST` | `/checkout` | Borrow an available copy |
-| `POST` | `/return/{loan_id}` | Return a borrowed copy |
+| `POST` | `/checkout` | Borrow an available book copy |
+| `POST` | `/return/{loan_id}` | Return a borrowed book |
 | `GET` | `/books` | List books with pagination |
 | `GET` | `/books/search?q=python` | Search books by title or author |
-| `GET` | `/loans/{loan_id}` | Retrieve a loan |
+| `GET` | `/loans/{loan_id}` | Retrieve loan details |
 
-### Example requests
+### Example Requests
 
-Checkout:
+Checkout a book:
 
 ```bash
 curl -X POST http://127.0.0.1:8000/checkout \
@@ -57,56 +136,64 @@ curl -X POST http://127.0.0.1:8000/checkout \
   -d '{"isbn":"9780000000001","borrower_name":"Avery"}'
 ```
 
-Search:
+Search for books:
 
 ```bash
 curl "http://127.0.0.1:8000/books/search?q=python"
 ```
 
-Paginated books:
+List books with pagination:
 
 ```bash
 curl "http://127.0.0.1:8000/books?page=1&page_size=10"
 ```
 
-Return a loan (replace the ID with the `loan_id` returned by checkout):
+Return a book:
 
 ```bash
 curl -X POST http://127.0.0.1:8000/return/YOUR_LOAN_ID
 ```
 
-Get a loan:
+Retrieve a loan:
 
 ```bash
 curl "http://127.0.0.1:8000/loans/YOUR_LOAN_ID"
 ```
 
-### Error responses
+## Search Ranking
 
-- `404 Not Found`: unknown ISBN or loan ID.
-- `409 Conflict`: no available copies, or the loan was already returned.
-- `422 Unprocessable Entity`: invalid request body or query parameters.
+Search results are ranked based on relevance:
 
-## Search scoring
+- Exact title match: **+10 points**
+- Partial title match: **+5 points**
+- Author match: **+3 points**
 
-For each book, the query is normalized with `casefold()`:
+Searches are case-insensitive, and the top 10 matching books are returned.
 
-- Exact title match: **+10**.
-- Title contains query (but is not an exact match): **+5**.
-- Author contains query: **+3**.
+The LRU cache stores search results to reduce repeated repository/database queries.
 
-The title and author scores are additive. Results with a score above zero are sorted using `sorted(..., key=..., reverse=True)` and the top 10 are returned. Ties preserve the catalog's insertion order.
+## Testing
 
-## Run tests
+Run the complete test suite:
 
 ```bash
 python -m pytest -v
 ```
 
-- `tests/test_library_service.py` contains service-level unit tests.
-- `tests/test_api.py` contains HTTP API tests using FastAPI's `TestClient`.
+The test suite covers:
 
-## Project structure
+- Library service functionality.
+- REST API endpoints.
+- Search ranking and pagination.
+- LRU cache hits, misses, and eviction.
+- Cache invalidation after checkout and return.
+- SQLite persistence and integration.
+- Concurrent checkout safety.
+- Sold-out book scenarios.
+
+**Latest test result: 20 passed.**
+
+## Project Structure
 
 ```text
 .
@@ -121,7 +208,24 @@ python -m pytest -v
 │   └── store.py
 ├── tests/
 │   ├── test_api.py
-│   └── test_library_service.py
+│   ├── test_library_service.py
+│   ├── test_search_cache.py
+│   └── test_sqlite_integration.py
+├── database.py
+├── sqlite_store.py
 ├── requirements.txt
 └── README.md
 ```
+
+## Learning Outcomes
+
+Through this project, I worked with:
+
+- Designing a layered Python application.
+- Building REST APIs using FastAPI.
+- Implementing repository patterns.
+- Integrating SQLite for persistent storage.
+- Implementing an LRU caching mechanism.
+- Managing database transactions.
+- Handling concurrent operations safely.
+- Writing unit, API, and integration tests.
